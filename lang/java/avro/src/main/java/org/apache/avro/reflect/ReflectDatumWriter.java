@@ -151,10 +151,32 @@ public class ReflectDatumWriter<T> extends SpecificDatumWriter<T> {
       // Maps with non-string keys are written as arrays.
       // Schema for such maps is already changed. Here we
       // just switch the map to a similar form too.
-      Set entries = ((Map) datum).entrySet();
-      List<Map.Entry> entryList = new ArrayList<>(entries.size());
-      for (Object obj : ((Map) datum).entrySet()) {
-        Map.Entry e = (Map.Entry) obj;
+
+      // Maps with non-string keys are encoded as arrays of {"key":..., "value":...}.
+      // To make the output deterministic across JVMs/seeds, sort by the key using
+      // Avro's comparator.
+      Map map = (Map) datum;
+
+      // For a non-string-key map, the schema at this point is an array whose element
+      // type
+      // is the synthetic MapEntry record: { "name":"MapEntry",
+      // "fields":[{"name":"key", ...}, {"name":"value", ...}] }
+      Schema elementSchema = schema.getElementType();
+      Field keyField = elementSchema.getField("key");
+      Schema keySchema = keyField != null ? keyField.schema() : null;
+
+      // Collect entries, sort by key deterministically
+      List<Map.Entry> sorted = new ArrayList<>(map.entrySet());
+      if (keySchema != null) {
+        sorted.sort((a, b) -> getSpecificData().compare(a.getKey(), b.getKey(), keySchema));
+      } else {
+        // Fallback (shouldn't happen): keep a stable but simple order
+        sorted.sort((a, b) -> String.valueOf(a.getKey()).compareTo(String.valueOf(b.getKey())));
+      }
+
+      // Convert to Avro MapEntry list after sorting
+      List<Map.Entry> entryList = new ArrayList<>(sorted.size());
+      for (Map.Entry e : sorted) {
         entryList.add(new MapEntry(e.getKey(), e.getValue()));
       }
       datum = entryList;
